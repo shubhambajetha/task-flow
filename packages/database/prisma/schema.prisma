@@ -1,0 +1,694 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ==========================================
+// ENUMS
+// ==========================================
+
+enum WorkspaceRole {
+  OWNER
+  ADMIN
+  PROJECT_MANAGER
+  MEMBER
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  EXPIRED
+  REVOKED
+}
+
+enum TeamRole {
+  LEAD
+  MEMBER
+}
+
+enum ProjectRole {
+  MANAGER
+  MEMBER
+  VIEWER
+}
+
+enum ProjectStatus {
+  PLANNING
+  ACTIVE
+  ON_HOLD
+  COMPLETED
+  ARCHIVED
+}
+
+enum TaskType {
+  TASK
+  BUG
+  FEATURE
+  IMPROVEMENT
+  STORY
+}
+
+enum TaskStatus {
+  BACKLOG
+  TODO
+  IN_PROGRESS
+  IN_REVIEW
+  DONE
+  BLOCKED
+}
+
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum AssignmentType {
+  INDIVIDUAL
+  GROUP
+}
+
+enum ActivityType {
+  WORKSPACE_CREATED
+  MEMBER_JOINED
+  MEMBER_REMOVED
+  PROJECT_CREATED
+  PROJECT_UPDATED
+  TASK_CREATED
+  TASK_UPDATED
+  TASK_STATUS_CHANGED
+  TASK_ASSIGNED
+  SUBTASK_CREATED
+  SUBTASK_COMPLETED
+  COMMENT_ADDED
+  FILE_UPLOADED
+  WHITEBOARD_CREATED
+  WHITEBOARD_UPDATED
+  WHITEBOARD_SHARED
+}
+
+enum NotificationType {
+  INVITATION
+  TASK_ASSIGNED
+  TASK_UPDATED
+  TASK_COMMENT
+  TASK_MENTION
+  TASK_DUE
+  SUBTASK_COMPLETED
+  PROJECT_UPDATE
+  WHITEBOARD_SHARED
+  SYSTEM
+}
+
+enum WhiteboardStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+enum WhiteboardPermission {
+  VIEW
+  EDIT
+  ADMIN
+}
+
+// ==========================================
+// AUTHENTICATION - AUTH.JS
+// ==========================================
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String    @unique
+  emailVerified DateTime?
+  image         String?
+  password      String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  accounts Account[]
+  sessions Session[]
+
+  memberships     OrganizationMember[]
+  sentInvitations Invitation[]         @relation("InvitationSender")
+
+  teamsCreated    Team[]       @relation("TeamCreator")
+  teamMemberships TeamMember[]
+
+  organizationsCreated Organization[]  @relation("OrganizationCreator")
+  projectsCreated      Project[]       @relation("ProjectCreator")
+  projectMemberships   ProjectMember[]
+
+  tasksCreated       Task[]           @relation("TaskCreator")
+  tasksReported      Task[]           @relation("TaskReporter")
+  taskAssignmentsLed TaskAssignment[] @relation("AssignmentLead")
+  taskMemberships    TaskMember[]
+
+  comments            TaskComment[]
+  commentMentions     CommentMention[]
+  uploadedAttachments Attachment[]
+
+  activities             Activity[]     @relation("ActivityActor")
+  notificationsReceived  Notification[] @relation("NotificationRecipient")
+  notificationsTriggered Notification[] @relation("NotificationActor")
+
+  whiteboardsCreated    Whiteboard[]        @relation("WhiteboardCreator")
+  whiteboardMemberships WhiteboardMember[]
+  whiteboardVersions    WhiteboardVersion[] @relation("WhiteboardVersionCreator")
+  whiteboardAssets      WhiteboardAsset[]   @relation("WhiteboardAssetUploader")
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// ==========================================
+// ORGANIZATION / WORKSPACE
+// ==========================================
+
+model Organization {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String   @unique
+  description String?
+  logo        String?
+  createdById String
+  settings    Json?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  createdBy User @relation("OrganizationCreator", fields: [createdById], references: [id])
+
+  members       OrganizationMember[]
+  invitations   Invitation[]
+  teams         Team[]
+  projects      Project[]
+  tasks         Task[]
+  labels        Label[]
+  activities    Activity[]
+  notifications Notification[]
+  whiteboards   Whiteboard[]
+
+  @@index([createdById])
+}
+
+model OrganizationMember {
+  id             String        @id @default(cuid())
+  userId         String
+  organizationId String
+  role           WorkspaceRole @default(MEMBER)
+  joinedAt       DateTime      @default(now())
+
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, organizationId])
+  @@index([organizationId, role])
+}
+
+model Invitation {
+  id             String           @id @default(cuid())
+  email          String
+  organizationId String
+  inviterId      String
+  role           WorkspaceRole    @default(MEMBER)
+  tokenHash      String           @unique
+  status         InvitationStatus @default(PENDING)
+  expiresAt      DateTime
+  acceptedAt     DateTime?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  inviter      User         @relation("InvitationSender", fields: [inviterId], references: [id])
+
+  @@index([organizationId, email, status])
+  @@index([expiresAt])
+}
+
+// ==========================================
+// TEAMS
+// ==========================================
+
+model Team {
+  id             String   @id @default(cuid())
+  name           String
+  description    String?
+  organizationId String
+  createdById    String
+  isArchived     Boolean  @default(false)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User         @relation("TeamCreator", fields: [createdById], references: [id])
+
+  members     TeamMember[]
+  assignments TaskAssignment[]
+
+  @@unique([organizationId, name])
+  @@index([organizationId])
+}
+
+model TeamMember {
+  id       String   @id @default(cuid())
+  teamId   String
+  userId   String
+  role     TeamRole @default(MEMBER)
+  joinedAt DateTime @default(now())
+
+  team Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([teamId, userId])
+  @@index([userId])
+}
+
+// ==========================================
+// PROJECTS
+// ==========================================
+
+model Project {
+  id             String        @id @default(cuid())
+  name           String
+  slug           String
+  description    String?
+  key            String
+  status         ProjectStatus @default(PLANNING)
+  startDate      DateTime?
+  endDate        DateTime?
+  organizationId String
+  createdById    String
+  settings       Json?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User         @relation("ProjectCreator", fields: [createdById], references: [id])
+
+  members     ProjectMember[]
+  tasks       Task[]
+  labels      Label[]
+  activities  Activity[]
+  whiteboards Whiteboard[]
+
+  @@unique([organizationId, slug])
+  @@unique([organizationId, key])
+  @@index([organizationId, status])
+}
+
+model ProjectMember {
+  id        String      @id @default(cuid())
+  projectId String
+  userId    String
+  role      ProjectRole @default(MEMBER)
+  joinedAt  DateTime    @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, userId])
+  @@index([userId])
+}
+
+// ==========================================
+// TASKS AND SUBTASKS
+// ==========================================
+
+model Task {
+  id          String       @id @default(cuid())
+  taskNumber  Int?
+  title       String
+  description String?      @db.Text
+  type        TaskType     @default(TASK)
+  status      TaskStatus   @default(TODO)
+  priority    TaskPriority @default(MEDIUM)
+
+  organizationId String
+  projectId      String
+  parentTaskId   String?
+
+  createdById String
+  reporterId  String?
+
+  startDate  DateTime?
+  dueDate    DateTime?
+  position   Float     @default(0)
+  isRequired Boolean   @default(true)
+
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  completedAt DateTime?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  project      Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  createdBy User  @relation("TaskCreator", fields: [createdById], references: [id])
+  reporter  User? @relation("TaskReporter", fields: [reporterId], references: [id], onDelete: SetNull)
+
+  parentTask Task?  @relation("TaskSubtasks", fields: [parentTaskId], references: [id], onDelete: Cascade)
+  subtasks   Task[] @relation("TaskSubtasks")
+
+  assignment TaskAssignment?
+
+  comments      TaskComment[]
+  attachments   Attachment[]
+  labels        TaskLabel[]
+  activities    Activity[]
+  notifications Notification[]
+
+  outgoingDependencies TaskDependency[] @relation("DependencyPredecessor")
+  incomingDependencies TaskDependency[] @relation("DependencySuccessor")
+
+  whiteboards Whiteboard[]
+
+  @@unique([projectId, taskNumber])
+  @@index([organizationId, projectId, status])
+  @@index([projectId, parentTaskId])
+  @@index([dueDate])
+  @@index([createdById])
+}
+
+// ==========================================
+// TASK ASSIGNMENTS
+// ==========================================
+
+model TaskAssignment {
+  id     String         @id @default(cuid())
+  taskId String         @unique
+  type   AssignmentType
+
+  teamId     String?
+  leadUserId String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  team Team? @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  lead User? @relation("AssignmentLead", fields: [leadUserId], references: [id], onDelete: SetNull)
+
+  members TaskMember[]
+
+  @@index([teamId])
+  @@index([leadUserId])
+}
+
+model TaskMember {
+  id           String   @id @default(cuid())
+  assignmentId String
+  userId       String
+  assignedAt   DateTime @default(now())
+
+  assignment TaskAssignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  user       User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([assignmentId, userId])
+  @@index([userId])
+}
+
+// ==========================================
+// TASK DEPENDENCIES
+// ==========================================
+
+model TaskDependency {
+  id            String   @id @default(cuid())
+  predecessorId String
+  successorId   String
+  createdAt     DateTime @default(now())
+
+  predecessor Task @relation("DependencyPredecessor", fields: [predecessorId], references: [id], onDelete: Cascade)
+  successor   Task @relation("DependencySuccessor", fields: [successorId], references: [id], onDelete: Cascade)
+
+  @@unique([predecessorId, successorId])
+  @@index([successorId])
+}
+
+// ==========================================
+// LABELS
+// ==========================================
+
+model Label {
+  id             String   @id @default(cuid())
+  name           String
+  color          String   @default("#64748b")
+  organizationId String
+  projectId      String?
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  project      Project?     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  tasks TaskLabel[]
+
+  @@index([organizationId])
+  @@index([projectId])
+}
+
+model TaskLabel {
+  taskId  String
+  labelId String
+
+  task  Task  @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  label Label @relation(fields: [labelId], references: [id], onDelete: Cascade)
+
+  @@id([taskId, labelId])
+}
+
+// ==========================================
+// COMMENTS AND MENTIONS
+// ==========================================
+
+model TaskComment {
+  id        String   @id @default(cuid())
+  taskId    String
+  authorId  String
+  content   String   @db.Text
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  task   Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  author User @relation(fields: [authorId], references: [id])
+
+  mentions    CommentMention[]
+  attachments Attachment[]
+
+  @@index([taskId, createdAt])
+}
+
+model CommentMention {
+  id        String   @id @default(cuid())
+  commentId String
+  userId    String
+  createdAt DateTime @default(now())
+
+  comment TaskComment @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  user    User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([commentId, userId])
+  @@index([userId])
+}
+
+// ==========================================
+// FILE ATTACHMENTS
+// ==========================================
+
+model Attachment {
+  id           String  @id @default(cuid())
+  taskId       String
+  commentId    String?
+  uploadedById String
+
+  fileName String
+  fileUrl  String
+  mimeType String
+  fileSize Int
+
+  createdAt DateTime @default(now())
+
+  task       Task         @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  comment    TaskComment? @relation(fields: [commentId], references: [id], onDelete: SetNull)
+  uploadedBy User         @relation(fields: [uploadedById], references: [id])
+
+  @@index([taskId])
+}
+
+// ==========================================
+// ACTIVITY HISTORY
+// ==========================================
+
+model Activity {
+  id             String       @id @default(cuid())
+  organizationId String
+  projectId      String?
+  taskId         String?
+  actorId        String
+  type           ActivityType
+  description    String?
+  metadata       Json?
+  createdAt      DateTime     @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  project      Project?     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  task         Task?        @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  actor        User         @relation("ActivityActor", fields: [actorId], references: [id])
+
+  @@index([organizationId, createdAt])
+  @@index([projectId, createdAt])
+  @@index([taskId, createdAt])
+}
+
+// ==========================================
+// NOTIFICATIONS
+// ==========================================
+
+model Notification {
+  id             String           @id @default(cuid())
+  organizationId String
+  recipientId    String
+  actorId        String?
+  taskId         String?
+  type           NotificationType
+  title          String
+  message        String?
+  data           Json?
+  readAt         DateTime?
+  createdAt      DateTime         @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  recipient    User         @relation("NotificationRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+  actor        User?        @relation("NotificationActor", fields: [actorId], references: [id], onDelete: SetNull)
+  task         Task?        @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([recipientId, readAt, createdAt])
+  @@index([organizationId, createdAt])
+}
+
+// ==========================================
+// WHITEBOARDS
+// ==========================================
+
+model Whiteboard {
+  id          String           @id @default(cuid())
+  title       String
+  description String?
+  status      WhiteboardStatus @default(ACTIVE)
+
+  organizationId String
+  projectId      String?
+  taskId         String?
+
+  createdById String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  project      Project?     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  task         Task?        @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  createdBy    User         @relation("WhiteboardCreator", fields: [createdById], references: [id])
+
+  members  WhiteboardMember[]
+  snapshot WhiteboardSnapshot?
+  versions WhiteboardVersion[]
+  assets   WhiteboardAsset[]
+
+  @@index([organizationId])
+  @@index([projectId])
+  @@index([taskId])
+}
+
+model WhiteboardMember {
+  id           String               @id @default(cuid())
+  whiteboardId String
+  userId       String
+  permission   WhiteboardPermission @default(VIEW)
+  joinedAt     DateTime             @default(now())
+
+  whiteboard Whiteboard @relation(fields: [whiteboardId], references: [id], onDelete: Cascade)
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([whiteboardId, userId])
+  @@index([userId])
+}
+
+model WhiteboardSnapshot {
+  id           String   @id @default(cuid())
+  whiteboardId String   @unique
+  data         Json
+  updatedAt    DateTime @updatedAt
+
+  whiteboard Whiteboard @relation(fields: [whiteboardId], references: [id], onDelete: Cascade)
+}
+
+model WhiteboardVersion {
+  id           String   @id @default(cuid())
+  whiteboardId String
+  version      Int
+  data         Json
+  createdById  String
+  createdAt    DateTime @default(now())
+
+  whiteboard Whiteboard @relation(fields: [whiteboardId], references: [id], onDelete: Cascade)
+  createdBy  User       @relation("WhiteboardVersionCreator", fields: [createdById], references: [id])
+
+  @@unique([whiteboardId, version])
+  @@index([whiteboardId, createdAt])
+}
+
+model WhiteboardAsset {
+  id           String @id @default(cuid())
+  whiteboardId String
+  uploadedById String
+
+  fileName String
+  fileUrl  String
+  mimeType String
+  fileSize Int
+
+  createdAt DateTime @default(now())
+
+  whiteboard Whiteboard @relation(fields: [whiteboardId], references: [id], onDelete: Cascade)
+  uploadedBy User       @relation("WhiteboardAssetUploader", fields: [uploadedById], references: [id])
+
+  @@index([whiteboardId])
+}
